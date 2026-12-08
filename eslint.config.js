@@ -4,7 +4,14 @@ const expoConfig = require('eslint-config-expo/flat');
 module.exports = defineConfig([
   expoConfig,
   {
-    ignores: ['dist/**', '.expo/**', 'node_modules/**', '.tmp-sqltest/**'],
+    ignores: [
+      'dist/**',
+      '.expo/**',
+      'node_modules/**',
+      '.tmp-sqltest/**',
+      'test-results/**',
+      'playwright-report/**',
+    ],
   },
   {
     rules: {

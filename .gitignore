@@ -40,3 +40,8 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# tests & local temp artifacts
+test-results/
+playwright-report/
+.tmp-sqltest/

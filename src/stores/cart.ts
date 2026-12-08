@@ -2,6 +2,12 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
 import type { MetodoPago, ProductoRow } from '@/lib/database.types';
+import {
+  calculateCartTotal,
+  calculateSubtotal,
+  clampDiscount,
+  roundMoney,
+} from '@/lib/business';
 import { STORAGE_KEYS, zustandStorage } from '@/lib/storage';
 
 export type CartItem = {
@@ -40,16 +46,14 @@ type CartState = {
 
 const MAX_QTY = 999;
 
-export function roundMoney(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
-}
+export { roundMoney };
 
 export function cartSubtotal(items: CartItem[]): number {
-  return roundMoney(items.reduce((acc, item) => acc + item.precioUnitario * item.cantidad, 0));
+  return calculateSubtotal(items);
 }
 
 export function cartTotal(items: CartItem[], descuento: number): number {
-  return Math.max(0, roundMoney(cartSubtotal(items) - descuento));
+  return calculateCartTotal(items, descuento);
 }
 
 export function cartCount(items: CartItem[]): number {
@@ -147,8 +151,7 @@ export const useCartStore = create<CartState>()(
 
       setDescuento: (value) => {
         const subtotal = cartSubtotal(get().items);
-        const descuento = Math.min(Math.max(0, roundMoney(value)), subtotal);
-        set({ descuento });
+        set({ descuento: clampDiscount(value, subtotal) });
       },
 
       setMetodoPago: (metodoPago) =>

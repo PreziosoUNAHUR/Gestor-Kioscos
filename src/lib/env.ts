@@ -10,8 +10,28 @@ const rawKey = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '').trim();
 export const SUPABASE_URL = rawUrl;
 export const SUPABASE_ANON_KEY = rawKey;
 
+function isValidSupabaseUrl(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname.includes('tu-proyecto') || parsed.hostname.includes('placeholder')) {
+      return false;
+    }
+    if (parsed.protocol === 'https:') return Boolean(parsed.hostname);
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export const isSupabaseConfigured =
-  /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(SUPABASE_URL) && SUPABASE_ANON_KEY.length > 40;
+  isValidSupabaseUrl(SUPABASE_URL) && SUPABASE_ANON_KEY.length > 40;
 
 /** Host legible para mostrar en Ajustes (sin exponer la key). */
 export const supabaseHost = (() => {
