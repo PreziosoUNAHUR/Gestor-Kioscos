@@ -189,6 +189,19 @@ export type ScannerSesionRow = {
   revoked_at: string | null;
 };
 
+export type OperacionIdempotenteRow = {
+  kiosco_id: string;
+  idempotency_key: string;
+  operacion: string;
+  respuesta: Json;
+  created_at: string;
+};
+
+export type KioscoSecuenciaRow = {
+  kiosco_id: string;
+  ultimo_ticket: number;
+};
+
 type Table<Row, Insert, Update> = {
   Row: Row;
   Insert: Insert;
@@ -451,6 +464,25 @@ export type Database = {
         },
         never
       >;
+      operaciones_idempotentes: Table<
+        OperacionIdempotenteRow,
+        {
+          kiosco_id: string;
+          idempotency_key: string;
+          operacion: string;
+          respuesta: Json;
+          created_at?: string;
+        },
+        never
+      >;
+      kiosco_secuencias: Table<
+        KioscoSecuenciaRow,
+        {
+          kiosco_id: string;
+          ultimo_ticket?: number;
+        },
+        Partial<{ ultimo_ticket: number }>
+      >;
     };
     Views: { [_ in never]: never };
     Functions: {
@@ -463,7 +495,12 @@ export type Database = {
         Returns: CajaRow;
       };
       cerrar_caja: {
-        Args: { p_caja_id: string; p_efectivo_contado: number; p_notas?: string | null };
+        Args: {
+          p_caja_id: string;
+          p_efectivo_contado: number;
+          p_notas?: string | null;
+          p_idempotency_key?: string | null;
+        };
         Returns: CajaRow;
       };
       resumen_caja: {
@@ -483,6 +520,7 @@ export type Database = {
           p_monto_recibido?: number | null;
           p_notas?: string | null;
           p_cliente_id?: string | null;
+          p_idempotency_key?: string | null;
         };
         Returns: VentaRow;
       };
@@ -507,11 +545,17 @@ export type Database = {
         Returns: Json;
       };
       anular_venta: {
-        Args: { p_venta_id: string; p_motivo: string };
+        Args: { p_venta_id: string; p_motivo: string; p_idempotency_key?: string | null };
         Returns: VentaRow;
       };
       ajustar_stock: {
-        Args: { p_producto_id: string; p_stock_nuevo: number; p_motivo?: string | null };
+        Args: {
+          p_producto_id: string;
+          p_stock_nuevo?: number | null;
+          p_motivo?: string | null;
+          p_idempotency_key?: string | null;
+          p_delta?: number | null;
+        };
         Returns: ProductoRow;
       };
       abrir_sesion_scanner: {

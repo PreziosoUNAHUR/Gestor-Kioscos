@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import type { CajaRow, Json } from '@/lib/database.types';
 import { getErrorMessage } from '@/lib/errors';
 import { supabase } from '@/lib/supabase';
+import { cerrarCajaRpc } from '@/services/operaciones';
 
 export type CajaResumen = {
   ventas_cantidad: number;
@@ -60,7 +61,12 @@ type CajaState = {
 
   load: (kioscoId: string) => Promise<void>;
   abrir: (kioscoId: string, montoInicial: number) => Promise<boolean>;
-  cerrar: (cajaId: string, efectivoContado: number, notas?: string) => Promise<CajaRow | null>;
+  cerrar: (
+    cajaId: string,
+    efectivoContado: number,
+    notas?: string,
+    idempotencyKey?: string,
+  ) => Promise<CajaRow | null>;
   cargarResumen: (cajaId: string) => Promise<void>;
   clear: () => void;
 };
@@ -106,12 +112,13 @@ export const useCajaStore = create<CajaState>((set, get) => ({
     return true;
   },
 
-  cerrar: async (cajaId, efectivoContado, notas) => {
+  cerrar: async (cajaId, efectivoContado, notas, idempotencyKey) => {
     set({ error: null, loading: true });
-    const { data, error } = await supabase.rpc('cerrar_caja', {
-      p_caja_id: cajaId,
-      p_efectivo_contado: Math.max(0, efectivoContado),
-      p_notas: notas?.trim() || null,
+    const { data, error } = await cerrarCajaRpc({
+      cajaId,
+      efectivoContado: Math.max(0, efectivoContado),
+      notas: notas?.trim() || null,
+      idempotencyKey,
     });
 
     if (error) {

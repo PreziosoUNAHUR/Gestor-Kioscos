@@ -1,6 +1,6 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router, useIsFocused } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Text, View } from 'react-native';
 
 import { OpenCajaModal } from '@/components/pos/OpenCajaModal';
@@ -20,6 +20,7 @@ import { useActiveKiosco } from '@/hooks/useKioscoData';
 import type { CajaRow } from '@/lib/database.types';
 import { getErrorMessage } from '@/lib/errors';
 import { formatDateTime, formatMoney, metodoPagoUiLabel, parseMoneyInput } from '@/lib/format';
+import { generateIdempotencyKey } from '@/lib/idempotency';
 import { supabase } from '@/lib/supabase';
 import { palette } from '@/lib/theme';
 import { useCajaStore } from '@/stores/caja';
@@ -67,6 +68,7 @@ export default function TurnoScreen() {
   const [closing, setClosing] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
   const [lastClosed, setLastClosed] = useState<CajaRow | null>(null);
+  const closeIdempotencyKeyRef = useRef<string | null>(null);
 
   const [history, setHistory] = useState<CajaRow[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -136,15 +138,20 @@ export default function TurnoScreen() {
     setContado(esperado ? String(esperado) : '');
     setNotas('');
     setCloseError(null);
+    closeIdempotencyKeyRef.current = generateIdempotencyKey();
     setCloseOpen(true);
   };
 
   const submitClose = async () => {
     if (!caja) return;
 
+    if (!closeIdempotencyKeyRef.current) {
+      closeIdempotencyKeyRef.current = generateIdempotencyKey();
+    }
+
     setCloseError(null);
     setClosing(true);
-    const closed = await cerrar(caja.id, contadoNum, notas);
+    const closed = await cerrar(caja.id, contadoNum, notas, closeIdempotencyKeyRef.current);
     setClosing(false);
 
     if (!closed) {
@@ -152,6 +159,7 @@ export default function TurnoScreen() {
       return;
     }
 
+    closeIdempotencyKeyRef.current = null;
     setCloseOpen(false);
     setContado('');
     setNotas('');

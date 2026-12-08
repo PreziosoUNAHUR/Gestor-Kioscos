@@ -1,8 +1,9 @@
 import Feather from '@expo/vector-icons/Feather';
 import { router } from 'expo-router';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
+import { BarcodeScannerModal, type ScanHandlerResult } from '@/components/escaner/BarcodeScannerModal';
 import { CajaBanner } from '@/components/pos/CajaBanner';
 import { CartPanel } from '@/components/pos/CartPanel';
 import { CheckoutSuccessModal } from '@/components/pos/CheckoutSuccessModal';
@@ -10,6 +11,7 @@ import { KioscoOnboarding } from '@/components/pos/KioscoOnboarding';
 import { OpenCajaModal } from '@/components/pos/OpenCajaModal';
 import { PairingModal } from '@/components/pos/PairingModal';
 import { ProductPicker } from '@/components/pos/ProductPicker';
+import { ProductFormModal } from '@/components/productos/ProductFormModal';
 import { Banner } from '@/components/ui/Banner';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
@@ -30,10 +32,16 @@ import { useScannerSync } from '@/hooks/useScannerSync';
 import type { ProductoRow, VentaRow } from '@/lib/database.types';
 import { getErrorMessage } from '@/lib/errors';
 import { formatMoney, normalizeText, parseMoneyInput } from '@/lib/format';
+import { generateIdempotencyKey } from '@/lib/idempotency';
 import { pixelShadow } from '@/lib/retro';
-import type { ScanOutcome } from '@/lib/scanner';
-import { supabase } from '@/lib/supabase';
+import {
+  SALE_SCAN_COOLDOWN_MS,
+  createScanGate,
+  normalizeBarcode,
+  type ScanOutcome,
+} from '@/lib/scanner';
 import { palette } from '@/lib/theme';
+import { registrarVentaRpc } from '@/services/operaciones';
 import { useCajaStore } from '@/stores/caja';
 import { cartCount, cartTotal, useCartStore, type MetodoPagoUI } from '@/stores/cart';
 import { useCatalogStore } from '@/stores/catalog';
@@ -94,6 +102,8 @@ export default function CajaScreen() {
 
   const hostSession = usePairingStore((store) => store.hostSession);
   const hostActive = usePairingStore((store) => store.hostActive);
+  const remoteCode = usePairingStore((store) => store.remoteCode);
+  const remoteKioscoId = usePairingStore((store) => store.remoteKioscoId);
   const pairingLoading = usePairingStore((store) => store.loading);
   const pairingError = usePairingStore((store) => store.error);
   const abrirSesion = usePairingStore((store) => store.abrirSesion);
@@ -101,6 +111,7 @@ export default function CajaScreen() {
 
   const sessionForKiosco = hostSession && hostSession.kioscoId === kioscoId ? hostSession : null;
   const pairingEnabled = Boolean(hostActive && sessionForKiosco);
+  const remoteEnabled = Boolean(remoteCode && remoteKioscoId && remoteKioscoId === kioscoId);
 
   const handleScan = useCallback(
     async (code: string): Promise<ScanOutcome> => {
@@ -126,8 +137,22 @@ export default function CajaScreen() {
     kioscoId,
     pairingCode: sessionForKiosco?.codigo ?? null,
     enabled: pairingEnabled,
+    cooldownMs: SALE_SCAN_COOLDOWN_MS,
     onScan: handleScan,
   });
+
+  // El celular usa el mismo hook como `remote`: si la PC está apagada o sin
+  // internet, `sendBarcode` falla y la venta sigue con el carrito local.
+  const remoteScanner = useScannerSync({
+    role: 'remote',
+    kioscoId: remoteKioscoId,
+    pairingCode: remoteCode,
+    enabled: remoteEnabled,
+    cooldownMs: SALE_SCAN_COOLDOWN_MS,
+  });
+
+  const saleGateRef = useRef(createScanGate(SALE_SCAN_COOLDOWN_MS));
+  const checkoutKeyRef = useRef<string | null>(null);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
@@ -135,6 +160,8 @@ export default function CajaScreen() {
   const [cartOpen, setCartOpen] = useState(false);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [openCajaOpen, setOpenCajaOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
+  const [productFormCode, setProductFormCode] = useState<string | null>(null);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [ticket, setTicket] = useState<VentaRow | null>(null);
@@ -186,11 +213,91 @@ export default function CajaScreen() {
   const cartMismatch = Boolean(cartKioscoId && kioscoId && cartKioscoId !== kioscoId);
   const fiadoListo = metodoPago !== 'fiado' || Boolean(clienteId);
   const canCheckout = Boolean(caja) && hydrated && !cartMismatch && fiadoListo;
-  const scanNotice = scanner.lastScan && scanner.lastScan.at > dismissedScanAt ? scanner.lastScan : null;
+  // En la PC el aviso viene del host; en el celular, del ack de la PC.
+  const lastScanEvent = scanner.lastScan ?? remoteScanner.lastScan;
+  const scanNotice = lastScanEvent && lastScanEvent.at > dismissedScanAt ? lastScanEvent : null;
 
   const handleAdd = (producto: ProductoRow) => {
     const result = addProducto(producto);
     setAddNotice(result.message ?? null);
+  };
+
+  const openProductForm = useCallback((code: string) => {
+    // Cerramos la cámara antes de abrir el alta para no apilar dos modales.
+    setScanOpen(false);
+    setProductFormCode(normalizeBarcode(code));
+  }, []);
+
+  const { connected: remoteConnected, hostOnline: remoteHostOnline, sendBarcode } = remoteScanner;
+
+  /**
+   * Lectura de la cámara de este dispositivo.
+   *
+   * - Celular vinculado y PC online: manda el código a la PC.
+   * - PC apagada o sin respuesta: agrega al carrito de este dispositivo.
+   * - Código inexistente: abre el alta de producto con el código prellenado.
+   */
+  const handleCameraScan = useCallback(
+    async (raw: string): Promise<ScanHandlerResult> => {
+      const code = normalizeBarcode(raw);
+      if (!code) return { accepted: false, message: 'No se leyó ningún código.' };
+
+      if (remoteEnabled && remoteConnected && remoteHostOnline) {
+        const outcome = await sendBarcode(code);
+
+        if (outcome.ok) {
+          setAddNotice(null);
+          return { accepted: true };
+        }
+        if (outcome.reason === 'not_found') {
+          openProductForm(code);
+          return { accepted: true };
+        }
+        if (outcome.reason === 'duplicate') {
+          const message = outcome.message ?? 'Esperá antes de volver a escanear este código.';
+          console.info('[scanner] lectura ignorada por cooldown:', code, message);
+          return { accepted: false, message };
+        }
+
+        // offline / timeout / error: la venta sigue en este dispositivo.
+        console.info('[scanner] la PC no respondió, usando el carrito local:', outcome.reason);
+      }
+
+      const gate = saleGateRef.current.check(code);
+      if (!gate.accepted) {
+        const seconds = Math.max(1, Math.ceil(gate.remainingMs / 1000));
+        const message = `Esperá ${seconds} s antes de volver a escanear este código.`;
+        console.info('[scanner] lectura ignorada por cooldown:', code, message);
+        return { accepted: false, message };
+      }
+
+      const producto = findByBarcode(code);
+      if (!producto) {
+        // Sin producto no hay venta: liberamos el cooldown para poder reintentar.
+        saleGateRef.current.release(code);
+        openProductForm(code);
+        return { accepted: true };
+      }
+
+      const result = addProducto(producto);
+      setAddNotice(result.message ?? null);
+      return { accepted: true };
+    },
+    [
+      addProducto,
+      findByBarcode,
+      openProductForm,
+      remoteConnected,
+      remoteEnabled,
+      remoteHostOnline,
+      sendBarcode,
+    ],
+  );
+
+  const handleProductSaved = (producto: ProductoRow) => {
+    useCatalogStore.getState().upsert(producto);
+    setProductFormCode(null);
+    setAddNotice(`Producto "${producto.nombre}" guardado.`);
   };
 
   const handleClearCart = () => {
@@ -204,6 +311,11 @@ export default function CajaScreen() {
     setMetodoPago(value);
     if (value !== 'efectivo') setMontoRecibido('');
   };
+
+  // Si el usuario modifica la composición del carrito, renovamos la clave de idempotencia.
+  useEffect(() => {
+    checkoutKeyRef.current = null;
+  }, [cartItems, descuento, metodoPago, clienteId, notas, kioscoId]);
 
   const checkout = async () => {
     if (!kioscoId || !caja || cartItems.length === 0) return;
@@ -220,16 +332,21 @@ export default function CajaScreen() {
       return;
     }
 
+    if (!checkoutKeyRef.current) {
+      checkoutKeyRef.current = generateIdempotencyKey();
+    }
+
     setCheckoutLoading(true);
-    const { data, error } = await supabase.rpc('registrar_venta', {
-      p_kiosco_id: kioscoId,
-      p_items: cartItems.map((item) => ({ producto_id: item.productoId, cantidad: item.cantidad })),
+    const { data, error } = await registrarVentaRpc({
+      kioscoId,
+      items: cartItems.map((item) => ({ producto_id: item.productoId, cantidad: item.cantidad })),
       // "Fiado" no existe en el enum de Postgres: se guarda como `otro` + cliente.
-      p_metodo_pago: metodoPago === 'fiado' ? 'otro' : metodoPago,
-      p_descuento: descuento,
-      p_monto_recibido: recibido,
-      p_notas: notas.trim() || null,
-      p_cliente_id: metodoPago === 'fiado' ? clienteId : null,
+      metodoPago: metodoPago === 'fiado' ? 'otro' : metodoPago,
+      descuento,
+      montoRecibido: recibido,
+      notas: notas.trim() || null,
+      clienteId: metodoPago === 'fiado' ? clienteId : null,
+      idempotencyKey: checkoutKeyRef.current,
     });
     setCheckoutLoading(false);
 
@@ -237,6 +354,8 @@ export default function CajaScreen() {
       setCheckoutError(getErrorMessage(error ?? 'No se pudo registrar la venta.'));
       return;
     }
+
+    checkoutKeyRef.current = null;
 
     // El servidor ya descontó el stock; reflejamos el mismo resultado sin esperar
     // al evento de Realtime para que la grilla no muestre stock viejo.
@@ -463,6 +582,7 @@ export default function CajaScreen() {
               category={category}
               onCategoryChange={setCategory}
               onAdd={handleAdd}
+              onScan={() => setScanOpen(true)}
               loading={catalogLoading}
               currency={currency}
               emptyAction={
@@ -537,6 +657,28 @@ export default function CajaScreen() {
       />
 
       <CheckoutSuccessModal ticket={ticket} onClose={() => setTicket(null)} currency={currency} />
+
+      {scanOpen ? (
+        <BarcodeScannerModal
+          visible
+          onClose={() => setScanOpen(false)}
+          onScan={handleCameraScan}
+          title="Escanear para vender"
+          hint="Apuntá al código del producto. Se agrega al carrito o se abre el alta si no existe."
+        />
+      ) : null}
+
+      {productFormCode ? (
+        <ProductFormModal
+          visible
+          producto={null}
+          kioscoId={kiosco.id}
+          currency={currency}
+          initialBarcode={productFormCode}
+          onClose={() => setProductFormCode(null)}
+          onSaved={handleProductSaved}
+        />
+      ) : null}
 
       <Modal visible={cartOpen} onClose={() => setCartOpen(false)} title="Carrito" size="lg">
         {renderCartPanel({ scrollItems: false, showHeader: false })}
