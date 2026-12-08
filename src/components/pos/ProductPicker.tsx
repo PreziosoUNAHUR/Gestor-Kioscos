@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { Badge } from '@/components/ui/Badge';
+import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
 import { Money } from '@/components/ui/Money';
@@ -21,6 +22,8 @@ type ProductPickerProps = {
   category: string;
   onCategoryChange: (value: string) => void;
   onAdd: (producto: ProductoRow) => void;
+  /** Abre la cámara temporal para escanear un producto. */
+  onScan?: () => void;
   loading: boolean;
   currency?: string;
   emptyAction?: ReactNode;
@@ -41,20 +44,33 @@ export function ProductPicker({
   category,
   onCategoryChange,
   onAdd,
+  onScan,
   loading,
   currency = 'ARS',
   emptyAction,
 }: ProductPickerProps) {
   return (
     <View className="gap-3">
-      <Input
-        value={query}
-        onChangeText={onQueryChange}
-        placeholder="Buscar por nombre, código o categoría…"
-        autoCorrect={false}
-        returnKeyType="search"
-        right={<Feather name="search" size={16} color={palette.muted} />}
-      />
+      <View className="flex-row items-center gap-2">
+        <Input
+          value={query}
+          onChangeText={onQueryChange}
+          placeholder="Buscar por nombre, código o categoría…"
+          autoCorrect={false}
+          returnKeyType="search"
+          containerClassName="flex-1"
+          right={<Feather name="search" size={16} color={palette.muted} />}
+        />
+        {onScan ? (
+          <Button
+            label="Escanear"
+            variant="accent"
+            size="md"
+            onPress={onScan}
+            icon={<Feather name="camera" size={14} color={palette.ink} />}
+          />
+        ) : null}
+      </View>
 
       <Segmented options={categories} value={category} onChange={onCategoryChange} />
 

@@ -158,8 +158,15 @@ export function useScannerSync({
       if (!payload || payload.clientId === clientIdRef.current) return;
       if (isStaleScan(payload.ts)) return;
 
-      if (!gateRef.current.shouldAccept(payload.code)) {
-        await sendAck(payload.requestId, { ok: false, code: payload.code, reason: 'duplicate' });
+      const gate = gateRef.current.check(payload.code);
+      if (!gate.accepted) {
+        const seconds = Math.max(1, Math.ceil(gate.remainingMs / 1000));
+        await sendAck(payload.requestId, {
+          ok: false,
+          code: payload.code,
+          reason: 'duplicate',
+          message: `Esperá ${seconds} s antes de volver a escanear este código.`,
+        });
         return;
       }
 
@@ -177,6 +184,10 @@ export function useScannerSync({
       } catch (scanError) {
         outcome = { ok: false, code: payload.code, reason: 'error', message: getErrorMessage(scanError) };
       }
+
+      // Sólo las lecturas exitosas arrancan el cooldown: si el producto no
+      // existe o falla la red, se puede reintentar enseguida.
+      if (!outcome.ok) gateRef.current.release(payload.code);
 
       if (cancelled) return;
       setLastScan({ code: payload.code, at: Date.now(), outcome });
@@ -312,8 +323,15 @@ export function useScannerSync({
       return { ok: false, code, reason: 'offline', message: 'Sin conexión con la PC.' };
     }
 
-    if (!sendGateRef.current.shouldAccept(code)) {
-      return { ok: false, code, reason: 'duplicate' };
+    const gate = sendGateRef.current.check(code);
+    if (!gate.accepted) {
+      const seconds = Math.max(1, Math.ceil(gate.remainingMs / 1000));
+      return {
+        ok: false,
+        code,
+        reason: 'duplicate',
+        message: `Esperá ${seconds} s antes de volver a escanear este código.`,
+      };
     }
 
     const requestId = makeRequestId();
@@ -345,6 +363,7 @@ export function useScannerSync({
           pendingRef.current.delete(requestId);
         }
         setPending(false);
+        sendGateRef.current.release(code);
         return { ok: false, code, reason: 'offline', message: `Envío fallido (${result}).` };
       }
     } catch (sendError) {
@@ -354,10 +373,14 @@ export function useScannerSync({
         pendingRef.current.delete(requestId);
       }
       setPending(false);
+      sendGateRef.current.release(code);
       return { ok: false, code, reason: 'offline', message: getErrorMessage(sendError) };
     }
 
-    return ackPromise;
+    const outcome = await ackPromise;
+    // El cooldown de 5 s/30 s sólo se mantiene si la lectura fue exitosa.
+    if (!outcome.ok) sendGateRef.current.release(code);
+    return outcome;
   }, []);
 
   return {

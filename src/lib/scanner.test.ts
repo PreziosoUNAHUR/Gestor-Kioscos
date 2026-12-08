@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  PRODUCT_SCAN_COOLDOWN_MS,
+  SALE_SCAN_COOLDOWN_MS,
   SCAN_COOLDOWN_MS,
+  buildPairingPayload,
   buildScannerTopic,
   createScanGate,
   generatePairingCode,
@@ -14,6 +17,7 @@ import {
   normalizeBarcode,
   normalizePairingCode,
   parseAckPayload,
+  parsePairingPayload,
   parseScanPayload,
   parseScannerTopic,
 } from './scanner';
@@ -53,6 +57,33 @@ describe('createScanGate', () => {
     gate.reset();
     assert.equal(gate.shouldAccept('abc', 1), true);
   });
+
+  it('informa cuánto falta para repetir un código en cooldown', () => {
+    const gate = createScanGate(SALE_SCAN_COOLDOWN_MS);
+    assert.deepEqual(gate.check('7791234567890', 1_000), { accepted: true, remainingMs: 0 });
+
+    const blocked = gate.check('7791234567890', 3_000);
+    assert.equal(blocked.accepted, false);
+    assert.equal(blocked.remainingMs, SALE_SCAN_COOLDOWN_MS - 2_000);
+
+    const expired = gate.check('7791234567890', 1_000 + SALE_SCAN_COOLDOWN_MS);
+    assert.equal(expired.accepted, true);
+  });
+
+  it('libera un intento fallido para permitir reintentar enseguida', () => {
+    const gate = createScanGate(PRODUCT_SCAN_COOLDOWN_MS);
+    assert.equal(gate.check('7791234567890', 0).accepted, true);
+    assert.equal(gate.check('7791234567890', 10).accepted, false);
+
+    gate.release('7791234567890');
+    assert.equal(gate.check('7791234567890', 20).accepted, true);
+  });
+
+  it('usa cooldowns distintos para venta y alta de producto', () => {
+    assert.equal(SALE_SCAN_COOLDOWN_MS, 5_000);
+    assert.equal(PRODUCT_SCAN_COOLDOWN_MS, 30_000);
+    assert.ok(PRODUCT_SCAN_COOLDOWN_MS > SALE_SCAN_COOLDOWN_MS);
+  });
 });
 
 describe('normalizeBarcode', () => {
@@ -79,6 +110,21 @@ describe('códigos de vinculación', () => {
     const code = generatePairingCode(() => 0);
     assert.equal(code, 'AAAAAA');
     assert.equal(isPairingCode(code), true);
+  });
+
+  it('construye el contenido del QR de vinculación', () => {
+    assert.equal(buildPairingPayload('ab-23 cd'), 'GKPAIR:AB23CD');
+    assert.equal(buildPairingPayload('ABC'), null);
+  });
+
+  it('parsea el QR, una URL o el código crudo', () => {
+    assert.equal(parsePairingPayload('GKPAIR:AB23CD'), 'AB23CD');
+    assert.equal(parsePairingPayload('gkpair:ab23cd'), 'AB23CD');
+    assert.equal(parsePairingPayload('https://kiosco.app/vincular?code=AB23CD&x=1'), 'AB23CD');
+    assert.equal(parsePairingPayload(' AB23CD '), 'AB23CD');
+    assert.equal(parsePairingPayload('texto cualquiera'), null);
+    assert.equal(parsePairingPayload('GKPAIR:ABC'), null);
+    assert.equal(parsePairingPayload(null), null);
   });
 });
 

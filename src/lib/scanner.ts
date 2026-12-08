@@ -9,9 +9,16 @@
  *   kiosco:<uuid>:scanner:<CODIGO>
  */
 
+/** Cooldown base (frames repetidos de la cámara, vinculación). */
 export const SCAN_COOLDOWN_MS = 1200;
+/** Cooldown al escanear para agregar al carrito de venta. */
+export const SALE_SCAN_COOLDOWN_MS = 5000;
+/** Cooldown al escanear para dar de alta un producto. */
+export const PRODUCT_SCAN_COOLDOWN_MS = 30000;
 export const PAIRING_CODE_LENGTH = 6;
 export const PAIRING_CODE_TTL_MS = 12 * 60 * 60 * 1000;
+/** Prefijo del QR de vinculación que muestra la PC. */
+export const PAIRING_QR_PREFIX = 'GKPAIR:';
 
 /** Sin caracteres ambiguos (0/O, 1/I/L): el código se dicta en voz alta. */
 const PAIRING_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -45,9 +52,23 @@ export type AckPayload = ScanOutcome & {
   clientId: string;
 };
 
+export type ScanGateResult = {
+  accepted: boolean;
+  /** Milisegundos que faltan para poder repetir el mismo código. */
+  remainingMs: number;
+};
+
 export type ScanGate = {
-  /** true si el código puede procesarse ahora; registra el intento. */
+  /** Evalúa el código y, si pasa, lo marca como "en vuelo". */
+  check: (code: string, now?: number) => ScanGateResult;
+  /** true si el código puede procesarse ahora; lo marca como "en vuelo". */
   shouldAccept: (code: string, now?: number) => boolean;
+  /**
+   * Libera un intento fallido (código inexistente, error de red, etc.) para
+   * que se pueda reintentar de inmediato. El cooldown sólo cuenta lecturas
+   * que terminaron bien.
+   */
+  release: (code: string) => void;
   reset: () => void;
   size: () => number;
 };
@@ -61,26 +82,37 @@ export function createScanGate(cooldownMs: number = SCAN_COOLDOWN_MS): ScanGate 
   const lastAccepted = new Map<string, number>();
   const cooldown = Math.max(0, cooldownMs);
 
+  const check = (code: string, now: number = Date.now()): ScanGateResult => {
+    const key = normalizeBarcode(code);
+    if (!key) return { accepted: false, remainingMs: 0 };
+
+    const previous = lastAccepted.get(key);
+    if (previous !== undefined) {
+      const elapsed = now - previous;
+      if (elapsed < cooldown) {
+        return { accepted: false, remainingMs: Math.max(0, cooldown - elapsed) };
+      }
+    }
+
+    lastAccepted.set(key, now);
+
+    // Evita crecimiento sin límite en sesiones de muchas horas.
+    if (lastAccepted.size > 256) {
+      for (const [entry, timestamp] of lastAccepted) {
+        if (now - timestamp > cooldown * 20) lastAccepted.delete(entry);
+      }
+    }
+
+    return { accepted: true, remainingMs: 0 };
+  };
+
   return {
-    shouldAccept(code: string, now: number = Date.now()) {
-      const key = normalizeBarcode(code);
-      if (!key) return false;
-
-      const previous = lastAccepted.get(key);
-      if (previous !== undefined && now - previous < cooldown) {
-        return false;
-      }
-
-      lastAccepted.set(key, now);
-
-      // Evita crecimiento sin límite en sesiones de muchas horas.
-      if (lastAccepted.size > 256) {
-        for (const [entry, timestamp] of lastAccepted) {
-          if (now - timestamp > cooldown * 20) lastAccepted.delete(entry);
-        }
-      }
-
-      return true;
+    check,
+    shouldAccept(code: string, now?: number) {
+      return check(code, now).accepted;
+    },
+    release(code: string) {
+      lastAccepted.delete(normalizeBarcode(code));
     },
     reset() {
       lastAccepted.clear();
@@ -111,6 +143,39 @@ export function isPairingCode(value: string): boolean {
     if (!PAIRING_ALPHABET.includes(char)) return false;
   }
   return true;
+}
+
+/** Contenido del QR que muestra la PC para vincular el celular. */
+export function buildPairingPayload(code: string): string | null {
+  const normalized = normalizePairingCode(code);
+  return isPairingCode(normalized) ? `${PAIRING_QR_PREFIX}${normalized}` : null;
+}
+
+/**
+ * Acepta el QR (`GKPAIR:ABC123`), una URL con `?code=ABC123` o el código
+ * crudo de 6 caracteres. Devuelve null si el contenido no es un código válido.
+ */
+export function parsePairingPayload(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const text = raw.trim();
+  if (!text) return null;
+
+  if (text.toUpperCase().startsWith(PAIRING_QR_PREFIX)) {
+    const code = normalizePairingCode(text.slice(PAIRING_QR_PREFIX.length));
+    return isPairingCode(code) ? code : null;
+  }
+
+  const fromUrl = /[?&]code=([A-Za-z0-9]{6})(?:[&#]|$)/.exec(text);
+  if (fromUrl) {
+    const code = normalizePairingCode(fromUrl[1]);
+    return isPairingCode(code) ? code : null;
+  }
+
+  // Sólo aceptamos el código crudo si no viene envuelto en otro texto.
+  const compact = text.replace(/[^A-Za-z0-9]/g, '');
+  if (compact.length !== PAIRING_CODE_LENGTH) return null;
+  const code = normalizePairingCode(compact);
+  return isPairingCode(code) ? code : null;
 }
 
 /** Código local (el oficial lo emite la RPC `abrir_sesion_scanner`). */

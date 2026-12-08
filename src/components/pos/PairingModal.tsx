@@ -5,9 +5,11 @@ import { Badge } from '@/components/ui/Badge';
 import { Banner } from '@/components/ui/Banner';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
+import { PixelQR } from '@/components/ui/PixelQR';
 import { Spinner } from '@/components/ui/Spinner';
 import type { ScannerStatus } from '@/hooks/useScannerSync';
 import { formatDateTime } from '@/lib/format';
+import { buildPairingPayload } from '@/lib/scanner';
 import { palette } from '@/lib/theme';
 import type { HostSession } from '@/stores/pairing';
 
@@ -104,12 +106,17 @@ export function PairingModal({
           <Text className="font-pixel text-pixel-2xs uppercase text-[#14532D]">
             Código de vinculación
           </Text>
-          <Text selectable className="font-mono-bold text-[40px] tracking-[6px] text-[#14532D]">
+          <PixelQR
+            value={buildPairingPayload(session.codigo) ?? session.codigo}
+            size={168}
+            className="my-1"
+          />
+          <Text selectable className="font-mono-bold text-[32px] tracking-[6px] text-[#14532D]">
             {splitCode(session.codigo)}
           </Text>
-          <Text className="font-body text-2xs text-[#14532D]">
+          <Text className="text-center font-body text-2xs text-[#14532D]">
             {hostActive
-              ? `Vence el ${formatDateTime(session.expiraAt)} · sólo miembros del kiosco`
+              ? `Escaneá el QR desde el celular · vence el ${formatDateTime(session.expiraAt)}`
               : 'Sesión pausada'}
           </Text>
         </View>
@@ -127,8 +134,10 @@ export function PairingModal({
         <Text className="font-body text-xs leading-5 text-muted">
           1. Abrí Gestor Kioscos en el celular con la misma cuenta.{'\n'}
           2. Entrá a <Text className="font-body-semibold text-fg">Ajustes → Escáner remoto</Text> y
-          escribí el código.{'\n'}
-          3. La cámara agrega los productos acá, con confirmación en pantalla.
+          tocá <Text className="font-body-semibold text-fg">Vincular Celular</Text> para escanear el
+          QR (o escribí el código).{'\n'}
+          3. Desde <Text className="font-body-semibold text-fg">Caja</Text> en el celular, escaneá
+          productos: se agregan acá con confirmación en pantalla.
         </Text>
       </View>
 
