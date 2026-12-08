@@ -65,6 +65,7 @@
     "test:integration": "tsx --test --test-concurrency=1 \"tests/integration/**/*.test.ts\"",
     "test:e2e": "playwright test",
     "test:all": "npm run test:unit && npm run test:integration && npm run test:e2e",
+    "setup:demo": "npx supabase db reset",
     "export:web": "expo export --platform web"
   },
   "private": true

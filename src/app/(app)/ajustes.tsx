@@ -12,11 +12,13 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
 import { PageHeader } from '@/components/ui/PageHeader';
+import { PixelQR } from '@/components/ui/PixelQR';
 import { Screen } from '@/components/ui/Screen';
 import { Spinner } from '@/components/ui/Spinner';
 import { cn } from '@/lib/cn';
 import { isSupabaseConfigured, supabaseHost } from '@/lib/env';
 import { formatDateTime } from '@/lib/format';
+import { buildPairingPayload } from '@/lib/scanner';
 import { palette } from '@/lib/theme';
 import { useAuthStore } from '@/stores/auth';
 import { useKioscoStore } from '@/stores/kiosco';
@@ -34,6 +36,9 @@ const MIGRATIONS = [
   '20261031000300_reportes.sql',
   '20261104000000_cuaderno.sql',
   '20261104000100_estadisticas.sql',
+  '20261208000000_integridad_concurrencia.sql',
+  '20261208000100_seguridad_rls_rbac.sql',
+  '20261208000200_rendimiento_estadisticas.sql',
 ];
 
 export default function AjustesScreen() {
@@ -218,14 +223,19 @@ export default function AjustesScreen() {
               <Text className="font-pixel text-pixel-2xs uppercase text-[#14532D]">
                 Código de esta PC
               </Text>
+              <PixelQR
+                value={buildPairingPayload(hostSession.codigo) ?? hostSession.codigo}
+                size={148}
+                className="my-1"
+              />
               <Text
                 selectable
                 className="font-mono-bold text-3xl tracking-[5px] text-[#14532D]"
               >
                 {hostSession.codigo.slice(0, 3)} {hostSession.codigo.slice(3)}
               </Text>
-              <Text className="font-body text-2xs text-[#14532D]">
-                Vence el {formatDateTime(hostSession.expiraAt)}
+              <Text className="text-center font-body text-2xs text-[#14532D]">
+                Escaneá el QR desde el celular · vence el {formatDateTime(hostSession.expiraAt)}
               </Text>
             </View>
           ) : null}
