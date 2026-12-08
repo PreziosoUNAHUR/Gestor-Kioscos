@@ -14,12 +14,15 @@ jobs:
     name: Typecheck, Lint, Unit Tests & Web Export
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      EXPO_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
+      EXPO_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -35,9 +38,6 @@ jobs:
         run: npm run test:unit
 
       - name: Export Expo Web bundle
-        env:
-          EXPO_PUBLIC_SUPABASE_URL: http://127.0.0.1:54321
-          EXPO_PUBLIC_SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6ImFub24iLCJleHAiOjE5ODM4MTI5OTZ9.CRXP1A7WOeoJeXxjNni43kdQwgnWNReilDMblYTn_I0
         run: npx expo export --platform web
 
   supabase-integration:
@@ -45,11 +45,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -65,6 +65,23 @@ jobs:
 
       - name: Reset database and verify seed
         run: supabase db reset
+
+      - name: Export local Supabase credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          eval "$(supabase status -o env | grep -E '^[A-Z0-9_]+=')"
+          test -n "${API_URL:-}"
+          test -n "${ANON_KEY:-}"
+          test -n "${SERVICE_ROLE_KEY:-}"
+          {
+            echo "EXPO_PUBLIC_SUPABASE_URL=${API_URL}"
+            echo "EXPO_PUBLIC_SUPABASE_ANON_KEY=${ANON_KEY}"
+            echo "SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY}"
+            echo "TEST_SUPABASE_URL=${API_URL}"
+            echo "TEST_SUPABASE_ANON_KEY=${ANON_KEY}"
+            echo "TEST_SUPABASE_SERVICE_ROLE_KEY=${SERVICE_ROLE_KEY}"
+          } >> "$GITHUB_ENV"
 
       - name: Run integration tests (concurrency, RLS, 5K RPC benchmark)
         run: npm run test:integration
